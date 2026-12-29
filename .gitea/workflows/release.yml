@@ -1,0 +1,43 @@
+name: Release (tag + version, on merge to main)
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  tag-and-release:
+    runs-on: macos-build
+
+    env:
+      API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+      TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+
+    steps:
+      - name: Compute next version
+        id: version
+        run: |
+          TAGS=$(curl -sSfL -H "Authorization: token $TOKEN" "$API/tags?limit=50")
+          LAST=$(printf '%s' "$TAGS" \
+            | grep -oE '"name":"[0-9]+\.[0-9]+\.[0-9]+"' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -1 || true)
+          if [ -z "$LAST" ]; then
+            echo "No baseline tag: skipping release"
+            echo "version=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          IFS=. read -r MAJOR MINOR PATCH <<< "$LAST"
+          case "$COMMIT_MESSAGE" in
+            *"#major"*) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+            *"#minor"*) MINOR=$((MINOR + 1)); PATCH=0 ;;
+            *) PATCH=$((PATCH + 1)) ;;
+          esac
+          echo "version=$MAJOR.$MINOR.$PATCH" >> "$GITHUB_OUTPUT"
+          echo "Last: $LAST -> Next: $MAJOR.$MINOR.$PATCH"
+
+      - name: Create tag and release
+        if: steps.version.outputs.version != ''
+        run: |
+          curl -sSfL -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+            -d "{\"tag_name\":\"${{ steps.version.outputs.version }}\",\"target_commitish\":\"${{ github.sha }}\",\"name\":\"${{ steps.version.outputs.version }}\",\"body\":\"Release ${{ steps.version.outputs.version }}\"}" \
+            "$API/releases"
